@@ -85,14 +85,37 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    values = dict(payload.values or {})
+    # 允许调用方把业务字段直接放在请求体顶层（不必包一层 values）。
+    for key, value in payload.model_dump(exclude={"values", "remark"}, exclude_none=True).items():
+        values.setdefault(key, value)
+    entry, missing = service.create_entry(values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
-def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
+def run_action(
+    module: str,
+    entry_id: int,
+    payload: ActionPayload,
+    request: Request,
+) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    # 合并查询参数与账号请求头（支持「各自账号」通过 X-Operator / X-Account 传递）。
+    context: dict[str, Any] = {}
+    for key, value in request.query_params.multi_items():
+        context.setdefault(key, value)
+    for header in ("x-operator", "x-account", "x-user", "x-actor", "x-operator-name"):
+        if header in request.headers:
+            context.setdefault(header, request.headers[header])
+    body = payload.model_dump(exclude_none=True)
+    for key, value in body.items():
+        if key in ("values", "context") and isinstance(value, dict):
+            for nested_key, nested_value in value.items():
+                context.setdefault(nested_key, nested_value)
+        else:
+            context[key] = value
+    entry, message, data = service.run_action(entry_id, payload.action.strip(), context)
+    return ActionResult(ok=entry is not None, message=message, entry=entry, data=data)

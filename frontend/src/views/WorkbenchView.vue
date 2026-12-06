@@ -6,6 +6,9 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
+        <RouterLink v-if="meta.workspaceLink" class="btn" :to="meta.workspaceLink" data-testid="workspace-link">
+          前往质控接岗工作台
+        </RouterLink>
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
@@ -86,6 +89,31 @@
       </form>
     </div>
 
+    <div v-if="contextModal" class="modal-backdrop" data-testid="action-context-modal">
+      <form class="modal" @submit.prevent="submitContextAction">
+        <h3>{{ contextAction }}：{{ contextRow ? contextRow[meta.fields[0]] ?? `#${contextRow.id}` : '' }}</h3>
+        <p class="modal-hint">确认补考接岗资格后将通知质量控制，按「检验员 + 质控项目」签发接岗凭据；不同质控项目资格分开认定。</p>
+        <label class="create-field">
+          <span>原检验员姓名 *</span>
+          <input v-model="contextForm.inspector" data-testid="context-inspector" required />
+        </label>
+        <label class="create-field">
+          <span>检验员账号</span>
+          <input v-model="contextForm.account" data-testid="context-account" placeholder="用于各自账号领取/提交" />
+        </label>
+        <label class="create-field">
+          <span>质控项目 *</span>
+          <input v-model="contextForm.project" data-testid="context-project" required />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="closeContext">取消</button>
+          <button class="btn primary" data-testid="context-submit" type="submit" :disabled="acting">
+            {{ acting ? '提交中…' : '确认提交' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -95,6 +123,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 
 import {
   createEntry,
@@ -115,6 +144,11 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const contextModal = ref(false)
+const contextAction = ref('')
+const contextRow = ref<EntryRow | null>(null)
+const contextForm = ref({ inspector: '', account: '', project: '' })
+const acting = ref(false)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -165,15 +199,49 @@ async function submitCreate() {
   }
 }
 
-async function runAction(action: string, row: EntryRow) {
+async function dispatchAction(action: string, row: EntryRow, context: Record<string, unknown>) {
+  acting.value = true
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, context)
     if (!result.ok) throw new Error(result.message)
+    contextModal.value = false
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  } finally {
+    acting.value = false
   }
+}
+
+function closeContext() {
+  contextModal.value = false
+  contextRow.value = null
+}
+
+function submitContextAction() {
+  if (!contextRow.value) return
+  void dispatchAction(contextAction.value, contextRow.value, {
+    检验员: contextForm.value.inspector.trim(),
+    检验员账号: contextForm.value.account.trim(),
+    质控项目: contextForm.value.project.trim(),
+  })
+}
+
+async function runAction(action: string, row: EntryRow) {
+  errorMessage.value = ''
+  if (meta.contextActions?.includes(action)) {
+    contextAction.value = action
+    contextRow.value = row
+    contextForm.value = {
+      inspector: String(row['培训对象'] ?? row['质控员'] ?? ''),
+      account: '',
+      project: String(row['质控项目'] ?? ''),
+    }
+    contextModal.value = true
+    return
+  }
+  await dispatchAction(action, row, {})
 }
 
 let requestNumber = 0
@@ -192,3 +260,8 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.modal-hint { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 4px 0 12px; }
+.page-actions a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+</style>
